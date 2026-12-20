@@ -382,7 +382,13 @@ struct GPUThermalZone: Identifiable, Sendable, Equatable {
 }
 
 struct GPUMetrics: Sendable {
+    #if arch(arm64)
     var modelName: String = "Apple GPU"
+    var isUnifiedMemory: Bool = true
+    #else
+    var modelName: String = "GPU"
+    var isUnifiedMemory: Bool = false
+    #endif
     var coreCount: Int? = nil
     var utilizationPercent: Double = 0
     var rendererPercent: Double = 0
@@ -391,6 +397,7 @@ struct GPUMetrics: Sendable {
     var allocMemoryBytes: UInt64 = 0
     var orphanMemoryBytes: UInt64 = 0
     var freeMemoryBytes: UInt64 = 0
+    var totalMemoryBytes: UInt64 = 0
     var allocatedPBBytes: UInt64 = 0
     var recoveryCount: Int = 0
     var splitSceneCount: Int = 0

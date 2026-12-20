@@ -33,6 +33,8 @@ final class HardwareSensorsCollector {
 
     private var cachedGPUModelName: String? = nil
     private var cachedGPUCoreCount: Int? = nil
+    private var cachedGPUTotalMemoryBytes: UInt64 = 0
+    private var cachedGPUIsUnifiedMemory: Bool? = nil
     private var cachedDiscreteGPUTemperatureC: Double? = nil
 
     // MARK: - Desktop Mac No-Battery Cache
@@ -810,6 +812,27 @@ final class HardwareSensorsCollector {
 
     // MARK: - GPU
 
+    private func decodeIORegistryUInt64(_ obj: CFTypeRef) -> UInt64? {
+        if let num = obj as? NSNumber {
+            let val = num.uint64Value
+            return val > 0 ? val : nil
+        }
+        if let data = obj as? Data {
+            if data.count == 4 {
+                let val = data.withUnsafeBytes { raw -> UInt32 in
+                    raw.loadUnaligned(as: UInt32.self).littleEndian
+                }
+                return val > 0 ? UInt64(val) : nil
+            } else if data.count == 8 {
+                let val = data.withUnsafeBytes { raw -> UInt64 in
+                    raw.loadUnaligned(as: UInt64.self).littleEndian
+                }
+                return val > 0 ? val : nil
+            }
+        }
+        return nil
+    }
+
     func collectGPU() -> GPUMetrics {
         var metrics = GPUMetrics()
         if let cachedModel = cachedGPUModelName {
@@ -817,6 +840,12 @@ final class HardwareSensorsCollector {
         }
         if let cachedCores = cachedGPUCoreCount {
             metrics.coreCount = cachedCores
+        }
+        if cachedGPUTotalMemoryBytes > 0 {
+            metrics.totalMemoryBytes = cachedGPUTotalMemoryBytes
+        }
+        if let cachedUnified = cachedGPUIsUnifiedMemory {
+            metrics.isUnifiedMemory = cachedUnified
         }
         guard let matching = IOServiceMatching("IOAccelerator") else { return metrics }
         var iterator: io_iterator_t = 0
@@ -828,19 +857,39 @@ final class HardwareSensorsCollector {
         var fallbackFreqMHz: Double? = nil
         var fallbackTempC: Double? = nil
 
+        let parentSearchOptions = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
+
         var service = IOIteratorNext(iterator)
         while service != 0 {
-            // 仅首次读取并缓存 GPU 型号名称与核心数
-            if cachedGPUModelName == nil,
-               let modelObj = IORegistryEntryCreateCFProperty(service, "model" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() {
-                if let model = modelObj as? String {
-                    cachedGPUModelName = model
-                    metrics.modelName = model
-                } else if let modelData = modelObj as? Data,
-                          let str = String(data: modelData, encoding: .utf8) {
-                    let clean = str.trimmingCharacters(in: CharacterSet.controlCharacters.union(.whitespaces))
-                    cachedGPUModelName = clean
-                    metrics.modelName = clean
+            // 仅首次读取并缓存 GPU 型号名称（优先自身，回退向上遍历父级 IOPCIDevice）
+            if cachedGPUModelName == nil {
+                let modelProp = IORegistryEntryCreateCFProperty(service, "model" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+                    ?? IORegistryEntrySearchCFProperty(service, kIOServicePlane, "model" as CFString, kCFAllocatorDefault, parentSearchOptions)
+                if let modelObj = modelProp {
+                    var parsed: String? = nil
+                    if let model = modelObj as? String {
+                        parsed = model.trimmingCharacters(in: CharacterSet.controlCharacters.union(.whitespaces))
+                    } else if let modelData = modelObj as? Data,
+                              let str = String(data: modelData, encoding: .utf8) {
+                        parsed = str.trimmingCharacters(in: CharacterSet.controlCharacters.union(.whitespaces))
+                    }
+                    if let parsed, !parsed.isEmpty {
+                        cachedGPUModelName = parsed
+                        metrics.modelName = parsed
+                    }
+                }
+            }
+            // 读取独立显卡总显存（位于父级 IOPCIDevice：ATY,memsize / VRAM,totalMB）
+            if cachedGPUTotalMemoryBytes == 0 {
+                if let memObj = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "ATY,memsize" as CFString, kCFAllocatorDefault, parentSearchOptions),
+                   let bytes = decodeIORegistryUInt64(memObj) {
+                    cachedGPUTotalMemoryBytes = bytes
+                    metrics.totalMemoryBytes = bytes
+                } else if let mbObj = IORegistryEntrySearchCFProperty(service, kIOServicePlane, "VRAM,totalMB" as CFString, kCFAllocatorDefault, parentSearchOptions),
+                          let mb = decodeIORegistryUInt64(mbObj) {
+                    let bytes = mb &* (1024 * 1024)
+                    cachedGPUTotalMemoryBytes = bytes
+                    metrics.totalMemoryBytes = bytes
                 }
             }
             if cachedGPUCoreCount == nil,
@@ -859,6 +908,7 @@ final class HardwareSensorsCollector {
                 let rendUtil = (perf["Renderer Utilization %"] as? NSNumber)?.doubleValue ?? devUtil
                 let tilerUtil = (perf["Tiler Utilization %"] as? NSNumber)?.doubleValue ?? 0
                 // 兼容 Apple Silicon 统一内存键名与 AMD/Intel 独立显卡显存键名
+                let hasDiscreteVRAMStats = (perf["vramFreeBytes"] != nil || perf["inUseVidMemoryBytes"] != nil || perf["vramUsedBytes"] != nil)
                 let inUse = (perf["In use system memory"] as? NSNumber)?.uint64Value
                     ?? (perf["vramUsedBytes"] as? NSNumber)?.uint64Value
                     ?? (perf["inUseVidMemoryBytes"] as? NSNumber)?.uint64Value
@@ -870,6 +920,21 @@ final class HardwareSensorsCollector {
                 let discreteAlloc = inUse &+ orphanTotal
                 let alloc = (perf["Alloc system memory"] as? NSNumber)?.uint64Value
                     ?? (discreteAlloc > 0 ? discreteAlloc : inUse)
+                if cachedGPUTotalMemoryBytes > 0 || hasDiscreteVRAMStats {
+                    cachedGPUIsUnifiedMemory = false
+                    metrics.isUnifiedMemory = false
+                    if metrics.totalMemoryBytes == 0 && hasDiscreteVRAMStats && vramFree > 0 {
+                        metrics.totalMemoryBytes = max(metrics.totalMemoryBytes, inUse &+ orphanTotal &+ vramFree)
+                    }
+                } else if cachedGPUIsUnifiedMemory == nil && (perf["In use system memory"] != nil || perf["Alloc system memory"] != nil) {
+                    #if arch(arm64)
+                    cachedGPUIsUnifiedMemory = true
+                    metrics.isUnifiedMemory = true
+                    #else
+                    cachedGPUIsUnifiedMemory = false
+                    metrics.isUnifiedMemory = false
+                    #endif
+                }
                 if let coreClock = (perf["Core Clock(MHz)"] as? NSNumber)?.doubleValue, coreClock > 0 {
                     fallbackFreqMHz = max(fallbackFreqMHz ?? 0, coreClock)
                 }

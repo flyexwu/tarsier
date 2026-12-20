@@ -608,9 +608,15 @@ private struct PerformanceContent: View {
                     HStack(spacing: 8) {
                         Text(L10n.t("内存", "Memory"))
                             .font(.system(size: 20, weight: .bold))
+                        #if arch(arm64)
                         Text(L10n.t("统一内存 \(ByteFormat.memory(mem.totalBytes))", "Unified Memory \(ByteFormat.memory(mem.totalBytes))"))
                             .font(.system(size: 13.5, weight: .medium))
                             .foregroundStyle(.secondary)
+                        #else
+                        Text(L10n.t("物理内存 \(ByteFormat.memory(mem.totalBytes))", "Physical Memory \(ByteFormat.memory(mem.totalBytes))"))
+                            .font(.system(size: 13.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        #endif
                     }
                     HStack(spacing: 8) {
                         infoChip(L10n.t("内存压力 \(mem.pressure.localizedTitle)", "Pressure: \(mem.pressure.localizedTitle)"), accent: pressureTint(mem.pressure))
@@ -1791,6 +1797,9 @@ private struct PerformanceContent: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(.secondary)
                     specRow(L10n.t("图形型号", "Model"), gpu.modelName)
+                    if gpu.totalMemoryBytes > 0 {
+                        specRow(L10n.t("显存总量", "Total VRAM"), ByteFormat.memory(gpu.totalMemoryBytes))
+                    }
                     if let cores = gpu.coreCount {
                         specRow(L10n.t("GPU 核心数", "GPU Cores"), L10n.t("\(cores) 核", "\(cores) Cores"))
                     }
@@ -1802,7 +1811,16 @@ private struct PerformanceContent: View {
                         )
                     }
                     specRow(L10n.t("GPU 平均温度", "GPU Avg Temp"), gpu.temperatureC.map { String(format: "%.1f°C", $0) } ?? "--")
-                    specRow(L10n.t("显存架构", "Memory Architecture"), L10n.t("Apple 统一内存共享", "Apple Unified Memory"))
+                    let memArchText: String = {
+                        if gpu.isUnifiedMemory {
+                            return L10n.t("Apple 统一内存共享", "Apple Unified Memory")
+                        } else if gpu.totalMemoryBytes > 0 {
+                            return L10n.t("独立显存", "Discrete VRAM")
+                        } else {
+                            return L10n.t("共享显存", "Shared Memory")
+                        }
+                    }()
+                    specRow(L10n.t("显存架构", "Memory Architecture"), memArchText)
                     if gpu.splitSceneCount > 0 {
                         specRow(
                             L10n.t("分块拆分次数", "Split Scenes"),
