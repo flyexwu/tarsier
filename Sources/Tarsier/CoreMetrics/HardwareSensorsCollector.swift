@@ -33,6 +33,7 @@ final class HardwareSensorsCollector {
 
     private var cachedGPUModelName: String? = nil
     private var cachedGPUCoreCount: Int? = nil
+    private var cachedDiscreteGPUTemperatureC: Double? = nil
 
     // MARK: - Desktop Mac No-Battery Cache
 
@@ -223,6 +224,17 @@ final class HardwareSensorsCollector {
                 result.ambientTemperatureC = v
                 result.temperatureSensors.append(TemperatureSensorItem(
                     id: "ambient", category: .ambient, nameZh: "进风 / 环境", nameEn: "Airflow / Ambient", temperatureC: v, source: "IOHID"
+                ))
+            }
+        }
+
+        // 独立显卡（如 AMD RX 580）无 AppleSMC GPU 键与 Apple Silicon IOHID 时，从 IOAccelerator PerformanceStatistics 兜底读取温度
+        if result.gpuTemperatureC == nil,
+           let gpuTemp = readDiscreteGPUTemperatureFromIOAccelerator() ?? cachedDiscreteGPUTemperatureC {
+            result.gpuTemperatureC = gpuTemp
+            if !result.temperatureSensors.contains(where: { $0.id == "gpu" }) {
+                result.temperatureSensors.append(TemperatureSensorItem(
+                    id: "gpu", category: .gpu, nameZh: "GPU 核心", nameEn: "GPU Cores", temperatureC: gpuTemp, source: "IOAccelerator"
                 ))
             }
         }
@@ -813,6 +825,9 @@ final class HardwareSensorsCollector {
         }
         defer { IOObjectRelease(iterator) }
 
+        var fallbackFreqMHz: Double? = nil
+        var fallbackTempC: Double? = nil
+
         var service = IOIteratorNext(iterator)
         while service != 0 {
             // 仅首次读取并缓存 GPU 型号名称与核心数
@@ -843,9 +858,24 @@ final class HardwareSensorsCollector {
                     ?? 0
                 let rendUtil = (perf["Renderer Utilization %"] as? NSNumber)?.doubleValue ?? devUtil
                 let tilerUtil = (perf["Tiler Utilization %"] as? NSNumber)?.doubleValue ?? 0
+                // 兼容 Apple Silicon 统一内存键名与 AMD/Intel 独立显卡显存键名
                 let inUse = (perf["In use system memory"] as? NSNumber)?.uint64Value
-                    ?? (perf["vramUsedBytes"] as? NSNumber)?.uint64Value ?? 0
-                let alloc = (perf["Alloc system memory"] as? NSNumber)?.uint64Value ?? inUse
+                    ?? (perf["vramUsedBytes"] as? NSNumber)?.uint64Value
+                    ?? (perf["inUseVidMemoryBytes"] as? NSNumber)?.uint64Value
+                    ?? 0
+                let orphanReusable = (perf["orphanedReusableVidMemoryBytes"] as? NSNumber)?.uint64Value ?? 0
+                let orphanNonReusable = (perf["orphanedNonReusableVidMemoryBytes"] as? NSNumber)?.uint64Value ?? 0
+                let orphanTotal = orphanReusable &+ orphanNonReusable
+                let vramFree = (perf["vramFreeBytes"] as? NSNumber)?.uint64Value ?? 0
+                let discreteAlloc = inUse &+ orphanTotal
+                let alloc = (perf["Alloc system memory"] as? NSNumber)?.uint64Value
+                    ?? (discreteAlloc > 0 ? discreteAlloc : inUse)
+                if let coreClock = (perf["Core Clock(MHz)"] as? NSNumber)?.doubleValue, coreClock > 0 {
+                    fallbackFreqMHz = max(fallbackFreqMHz ?? 0, coreClock)
+                }
+                if let gpuTemp = (perf["Temperature(C)"] as? NSNumber)?.doubleValue, gpuTemp > 0, gpuTemp < 150 {
+                    fallbackTempC = max(fallbackTempC ?? 0, gpuTemp)
+                }
                 let pbSize = (perf["Allocated PB Size"] as? NSNumber)?.uint64Value ?? 0
                 let recCount = (perf["recoveryCount"] as? NSNumber)?.intValue ?? 0
                 let splitCount = (perf["SplitSceneCount"] as? NSNumber)?.intValue ?? 0
@@ -855,6 +885,8 @@ final class HardwareSensorsCollector {
                 metrics.tilerPercent = max(metrics.tilerPercent, min(100, tilerUtil))
                 metrics.inUseMemoryBytes = max(metrics.inUseMemoryBytes, inUse)
                 metrics.allocMemoryBytes = max(metrics.allocMemoryBytes, alloc)
+                metrics.orphanMemoryBytes = max(metrics.orphanMemoryBytes, orphanTotal)
+                metrics.freeMemoryBytes = max(metrics.freeMemoryBytes, vramFree)
                 metrics.allocatedPBBytes = max(metrics.allocatedPBBytes, pbSize)
                 metrics.recoveryCount = max(metrics.recoveryCount, recCount)
                 metrics.splitSceneCount = max(metrics.splitSceneCount, splitCount)
@@ -863,13 +895,45 @@ final class HardwareSensorsCollector {
             service = IOIteratorNext(iterator)
         }
 
+        if let fallbackTempC {
+            cachedDiscreteGPUTemperatureC = fallbackTempC
+            metrics.temperatureC = fallbackTempC
+        }
+
         // Apple Silicon IOReport 进阶 GPU 遥测（实时功耗 W + 实时/峰值频率 MHz，免 root）
         let ior = collectIOReportGPU()
         metrics.powerWatts = ior.powerWatts
-        metrics.frequencyMHz = ior.frequencyMHz
+        metrics.frequencyMHz = ior.frequencyMHz ?? fallbackFreqMHz
         metrics.maxFrequencyMHz = ior.maxFrequencyMHz
 
         return metrics
+    }
+
+    /// 从 IOAccelerator 的 PerformanceStatistics 中兜底读取独立显卡温度（如 AMD RX 580 的 Temperature(C)）
+    private func readDiscreteGPUTemperatureFromIOAccelerator() -> Double? {
+        guard let matching = IOServiceMatching("IOAccelerator") else { return nil }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var maxTemp: Double? = nil
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            if let perfObj = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+               let perf = perfObj as? [String: Any],
+               let temp = (perf["Temperature(C)"] as? NSNumber)?.doubleValue,
+               temp > 0, temp < 150 {
+                maxTemp = max(maxTemp ?? 0, temp)
+            }
+            IOObjectRelease(service)
+            service = IOIteratorNext(iterator)
+        }
+        if let maxTemp {
+            cachedDiscreteGPUTemperatureC = maxTemp
+        }
+        return maxTemp
     }
 
     private static func loadGPUFreqTableMHz() -> [Double] {
