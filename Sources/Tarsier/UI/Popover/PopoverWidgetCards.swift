@@ -451,10 +451,17 @@ struct PopoverAtomicWidgetView: View {
                 }
                 gpuBar.frame(height: 7).padding(.vertical, 4)
                 HStack {
-                    Text(L10n.t(
-                        "显存已用 \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes))",
-                        "VRAM In Use \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes))"
-                    ))
+                    if monitor.gpu.orphanMemoryBytes > 0 {
+                        Text(L10n.t(
+                            "显存 \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes)) · 孤立 \(ByteFormat.memoryCompact(monitor.gpu.orphanMemoryBytes))",
+                            "VRAM \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes)) · Orphan \(ByteFormat.memoryCompact(monitor.gpu.orphanMemoryBytes))"
+                        ))
+                    } else {
+                        Text(L10n.t(
+                            "显存已用 \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes))",
+                            "VRAM In Use \(ByteFormat.memoryCompact(monitor.gpu.inUseMemoryBytes))"
+                        ))
+                    }
                     Spacer()
                     if let temp = monitor.gpu.temperatureC {
                         Text(String(format: L10n.t("温度 %.0f°C", "Temp %.0f°C"), temp))

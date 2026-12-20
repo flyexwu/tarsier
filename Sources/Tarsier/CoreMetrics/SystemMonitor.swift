@@ -878,7 +878,7 @@ final class SystemMonitor: ObservableObject {
             var gpuSnap: GPUMetrics? = nil
             if shouldScanGPU {
                 var g = self.metricsSampling.sensorCollector.collectGPU()
-                g.temperatureC = self.lastThermalSnap.gpuTemperatureC
+                g.temperatureC = self.lastThermalSnap.gpuTemperatureC ?? g.temperatureC
                 g.zoneTemperatures = self.lastThermalSnap.gpuZoneTemperatures
                 gpuSnap = g
             }

@@ -1759,6 +1759,12 @@ private struct PerformanceContent: View {
                         statTile(L10n.t("渲染 / 几何引擎", "Renderer / Tiler"), String(format: "%.0f%% / %.0f%%", gpu.rendererPercent, gpu.tilerPercent), TarsierPalette.memory, help: L10n.t("像素着色渲染管线（Renderer）与几何分块管线（Tiler）的实时负载", "Real-time load of fragment/shader Renderer and geometry Tiler pipelines"))
                         statTile(L10n.t("显存已用", "VRAM In Use"), ByteFormat.memory(gpu.inUseMemoryBytes), TarsierPalette.cpu, help: L10n.t("当前 GPU 实际驻留使用的统一内存/显存容量", "GPU / unified memory currently actively in use"))
                         statTile(L10n.t("显存已分配", "VRAM Allocated"), ByteFormat.memory(gpu.allocMemoryBytes), .secondary, help: L10n.t("图形驱动为 GPU 预分配的总缓冲内存容量", "Total graphics memory allocated by GPU driver"))
+                        if gpu.orphanMemoryBytes > 0 {
+                            statTile(L10n.t("孤立显存", "Orphan VRAM"), ByteFormat.memory(gpu.orphanMemoryBytes), TarsierPalette.warning, help: L10n.t("图形驱动保留的可复用/不可复用孤立显存缓存容量", "Orphaned reusable/non-reusable VRAM pool cached by the GPU driver"))
+                        }
+                        if gpu.freeMemoryBytes > 0 {
+                            statTile(L10n.t("显存空闲", "VRAM Free"), ByteFormat.memory(gpu.freeMemoryBytes), TarsierPalette.memory, help: L10n.t("独立显卡当前可用空闲显存容量（vramFreeBytes）", "Available free video memory on discrete GPU (vramFreeBytes)"))
+                        }
                         if let power = gpu.powerWatts {
                             statTile(L10n.t("GPU 功耗", "GPU Power"), EnergyFormat.watts(power), TarsierPalette.battery, help: L10n.t("通过 IOReport 采样的 GPU 实时动态功耗", "Real-time GPU dynamic power via IOReport"))
                         }

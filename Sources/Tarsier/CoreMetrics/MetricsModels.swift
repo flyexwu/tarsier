@@ -389,6 +389,8 @@ struct GPUMetrics: Sendable {
     var tilerPercent: Double = 0
     var inUseMemoryBytes: UInt64 = 0
     var allocMemoryBytes: UInt64 = 0
+    var orphanMemoryBytes: UInt64 = 0
+    var freeMemoryBytes: UInt64 = 0
     var allocatedPBBytes: UInt64 = 0
     var recoveryCount: Int = 0
     var splitSceneCount: Int = 0
