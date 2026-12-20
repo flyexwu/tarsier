@@ -474,6 +474,47 @@ final class HardwareSensorsCollector {
         return name
     }
 
+    /// 读取 SMCSuperIO 在 IORegistry 中暴露的风扇名称顺序（SMCSuperIO 不向 AppleSMC 注册 F%dID 名称键，且节点为 !registered）
+    private func readSMCSuperIOFanLabels(expectedCount: Int) -> [String]? {
+        var iterator: io_iterator_t = 0
+        guard IORegistryCreateIterator(
+            kIOMainPortDefault,
+            kIOServicePlane,
+            IOOptionBits(kIORegistryIterateRecursively),
+            &iterator
+        ) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var sensors: [String: Any]? = nil
+        var entry = IOIteratorNext(iterator)
+        while entry != 0 {
+            if IOObjectConformsTo(entry, "SMCSuperIO") != 0,
+               let sensorsObj = IORegistryEntryCreateCFProperty(entry, "Sensors" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+               let dict = sensorsObj as? [String: Any] {
+                sensors = dict
+                IOObjectRelease(entry)
+                break
+            }
+            IOObjectRelease(entry)
+            entry = IOIteratorNext(iterator)
+        }
+        guard let sensors else { return nil }
+
+        // Acidanthera SMCSuperIO 中 Nuvoton NCT679x 系列（含 NCT6797D）固定按 SYSFAN、CPUFAN、AUXFAN0..4 顺序注册 F0Ac..F6Ac
+        let knownOrder = ["SYSFAN", "CPUFAN", "AUXFAN0", "AUXFAN1", "AUXFAN2", "AUXFAN3", "AUXFAN4"]
+        let matched = knownOrder.filter { sensors[$0] != nil }
+        if matched.count == expectedCount {
+            return matched
+        }
+
+        let fallbackKeys = sensors.keys
+            .filter { $0.uppercased().contains("FAN") }
+            .sorted()
+        return fallbackKeys.count == expectedCount ? fallbackKeys : nil
+    }
+
     private func ensureSMCKeyCache() {
         guard !smcKeyCacheInitialized else { return }
         smcKeyCacheInitialized = true
@@ -522,11 +563,12 @@ final class HardwareSensorsCollector {
         activeAmbientKeys = ambientCandidates.compactMap { probeSMCTemperatureKey($0) }
         activeWirelessKeys = wirelessCandidates.compactMap { probeSMCTemperatureKey($0) }
 
-        // 2. 风扇探测（FNum + F%dAc / F%dMn / F%dMx / F%dTg / F%dMd / FS!  / F%dID）
+        // 2. 风扇探测（FNum + F%dAc / F%dMn / F%dMx / F%dTg / F%dMd / FS!  / F%dID，缺失 F%dID 时回退 SMCSuperIO IORegistry）
         activeFanForceMaskKey = getSMCKeyInfo("FS! ")
         if let fnumSpec = getSMCKeyInfo("FNum"),
            let fnumVal = readSMCNumeric(fnumSpec, validRange: 0.0...8.0) {
             let count = min(8, max(0, Int(round(fnumVal))))
+            let superIOLabels = readSMCSuperIOFanLabels(expectedCount: count)
             var fans: [SMCFanCache] = []
             for idx in 0..<count {
                 guard let actualSpec = probeSMCNumericKey("F\(idx)Ac", validRange: 0.0...15000.0) else {
@@ -536,7 +578,7 @@ final class HardwareSensorsCollector {
                 let maxSpec = probeSMCNumericKey("F\(idx)Mx", validRange: 100.0...15000.0)
                 let targetSpec = probeSMCNumericKey("F\(idx)Tg", validRange: 0.0...15000.0)
                 let modeSpec = getSMCKeyInfo("F\(idx)Md")
-                let label = readSMCFanLabel(index: idx)
+                let label = readSMCFanLabel(index: idx) ?? superIOLabels?[idx]
                 fans.append(SMCFanCache(
                     index: idx,
                     rawName: label,

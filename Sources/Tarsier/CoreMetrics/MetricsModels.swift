@@ -627,6 +627,15 @@ struct FanSensorMetrics: Identifiable, Sendable, Equatable {
             if lower.contains("gpu") {
                 return L10n.t("显卡风扇", "GPU Fan")
             }
+            if lower == "cpufan" {
+                return L10n.t("CPU 风扇", "CPU Fan")
+            }
+            if lower == "sysfan" {
+                return L10n.t("系统风扇", "SYS Fan")
+            }
+            if lower.hasPrefix("auxfan"), let idx = Int(lower.dropFirst("auxfan".count)) {
+                return L10n.t("机箱风扇 \(idx + 1)", "AUX Fan \(idx + 1)")
+            }
             return rawName
         }
         return L10n.t("风扇 \(index + 1)", "Fan \(index + 1)")
