@@ -912,7 +912,7 @@ struct MenuBarPopoverView: View {
                 compact: true
             )
 
-            if !fans.isEmpty {
+            if thermal.hasControllableFans {
                 Divider().opacity(0.45)
 
                 HStack(spacing: 5) {

@@ -577,7 +577,8 @@ struct FanSensorMetrics: Identifiable, Sendable, Equatable {
             switch self {
             case .automatic: return L10n.t("自动", "Auto")
             case .manual: return L10n.t("手动", "Manual")
-            case .unknown, .unavailable: return L10n.t("模式未知", "Unknown")
+            case .unavailable: return L10n.t("硬件自动", "HW Auto")
+            case .unknown: return L10n.t("模式未知", "Unknown")
             }
         }
     }
@@ -590,11 +591,17 @@ struct FanSensorMetrics: Identifiable, Sendable, Equatable {
     var maxRPM: Double? = nil
     var targetRPM: Double? = nil
     var controlMode: ControlMode = .unavailable
+    var reportedPercent: Int? = nil
     var isManualMode: Bool { controlMode == .manual }
 
     var speedRatio: Double {
-        guard let maxRPM, maxRPM > 0 else { return 0 }
-        return min(1.0, max(0.0, currentRPM / maxRPM))
+        if let maxRPM, maxRPM > 0 {
+            return min(1.0, max(0.0, currentRPM / maxRPM))
+        }
+        if let reportedPercent {
+            return min(1.0, max(0.0, Double(reportedPercent) / 100.0))
+        }
+        return 0
     }
 
     var speedPercentage: Int {
@@ -616,6 +623,9 @@ struct FanSensorMetrics: Identifiable, Sendable, Equatable {
             }
             if lower.contains("main") {
                 return L10n.t("主风扇", "Main Fan")
+            }
+            if lower.contains("gpu") {
+                return L10n.t("显卡风扇", "GPU Fan")
             }
             return rawName
         }
@@ -683,6 +693,10 @@ struct ThermalMetrics: Sendable {
     var hasSMCConnection: Bool = false
 
     var hasFans: Bool { !fans.isEmpty }
+
+    var hasControllableFans: Bool {
+        fans.contains { $0.controlMode != .unavailable }
+    }
 
     var effectiveSystemPowerWatts: Double? {
         systemPowerWatts ?? dcInPowerWatts
