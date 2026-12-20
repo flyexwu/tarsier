@@ -625,16 +625,25 @@ struct FanSensorMetrics: Identifiable, Sendable, Equatable {
                 return L10n.t("主风扇", "Main Fan")
             }
             if lower.contains("gpu") {
-                return L10n.t("显卡风扇", "GPU Fan")
+                return L10n.t("显卡风扇 (GPU)", "GPU Fan (GPU)")
             }
             if lower == "cpufan" {
-                return L10n.t("CPU 风扇", "CPU Fan")
+                return L10n.t("水冷排风扇 (CPU 1)", "AIO Radiator (CPU 1)")
             }
             if lower == "sysfan" {
-                return L10n.t("系统风扇", "SYS Fan")
+                return L10n.t("系统风扇 (SYS 0)", "System Fan (SYS 0)")
+            }
+            if lower == "auxfan0" {
+                return L10n.t("后出风风扇 (SYS 1)", "Rear Exhaust (SYS 1)")
+            }
+            if lower == "auxfan1" {
+                return L10n.t("CPU 水冷泵 (SYS 2)", "CPU Pump (SYS 2)")
+            }
+            if lower == "auxfan2" {
+                return L10n.t("前进气风扇 (SYS 3)", "Front Intake (SYS 3)")
             }
             if lower.hasPrefix("auxfan"), let idx = Int(lower.dropFirst("auxfan".count)) {
-                return L10n.t("机箱风扇 \(idx + 1)", "AUX Fan \(idx + 1)")
+                return L10n.t("机箱风扇 \(idx + 1) (SYS \(idx + 1))", "Case Fan \(idx + 1) (SYS \(idx + 1))")
             }
             return rawName
         }
