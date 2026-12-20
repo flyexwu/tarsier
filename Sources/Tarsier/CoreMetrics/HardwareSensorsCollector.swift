@@ -36,6 +36,7 @@ final class HardwareSensorsCollector {
     private var cachedGPUTotalMemoryBytes: UInt64 = 0
     private var cachedGPUIsUnifiedMemory: Bool? = nil
     private var cachedDiscreteGPUTemperatureC: Double? = nil
+    private var cachedDiscreteGPUFan: (rpm: Double, percent: Int?)? = nil
 
     // MARK: - Desktop Mac No-Battery Cache
 
@@ -660,29 +661,46 @@ final class HardwareSensorsCollector {
     }
 
     private func collectFans() -> [FanSensorMetrics] {
-        guard !activeFans.isEmpty else { return [] }
-        let forceMask = activeFanForceMaskKey.flatMap {
-            readSMCNumeric($0, validRange: 0.0...65535.0)
-        }
-        return activeFans.compactMap { fan in
-            guard let current = readSMCNumeric(fan.actualKey, validRange: 0.0...15000.0) else { return nil }
-            let mode = fan.modeKey.flatMap { readSMCNumeric($0, validRange: 0.0...255.0) }
-            let controlMode: FanSensorMetrics.ControlMode
-            if let manual = SMCFanWriter.manualMode(index: fan.index, mode: mode, mask: forceMask) {
-                controlMode = manual ? .manual : .automatic
-            } else {
-                controlMode = fan.modeKey == nil && activeFanForceMaskKey == nil ? .unavailable : .unknown
+        var result: [FanSensorMetrics] = []
+        if !activeFans.isEmpty {
+            let forceMask = activeFanForceMaskKey.flatMap {
+                readSMCNumeric($0, validRange: 0.0...65535.0)
             }
-            return FanSensorMetrics(
-                index: fan.index,
-                rawName: fan.rawName,
-                currentRPM: current,
-                minRPM: fan.minKey.flatMap { readSMCNumeric($0, validRange: 0.0...15000.0) },
-                maxRPM: fan.maxKey.flatMap { readSMCNumeric($0, validRange: 100.0...15000.0) },
-                targetRPM: fan.targetKey.flatMap { readSMCNumeric($0, validRange: 0.0...15000.0) },
-                controlMode: controlMode
-            )
+            result = activeFans.compactMap { fan in
+                guard let current = readSMCNumeric(fan.actualKey, validRange: 0.0...15000.0) else { return nil }
+                let mode = fan.modeKey.flatMap { readSMCNumeric($0, validRange: 0.0...255.0) }
+                let controlMode: FanSensorMetrics.ControlMode
+                if let manual = SMCFanWriter.manualMode(index: fan.index, mode: mode, mask: forceMask) {
+                    controlMode = manual ? .manual : .automatic
+                } else {
+                    controlMode = fan.modeKey == nil && activeFanForceMaskKey == nil ? .unavailable : .unknown
+                }
+                return FanSensorMetrics(
+                    index: fan.index,
+                    rawName: fan.rawName,
+                    currentRPM: current,
+                    minRPM: fan.minKey.flatMap { readSMCNumeric($0, validRange: 0.0...15000.0) },
+                    maxRPM: fan.maxKey.flatMap { readSMCNumeric($0, validRange: 100.0...15000.0) },
+                    targetRPM: fan.targetKey.flatMap { readSMCNumeric($0, validRange: 0.0...15000.0) },
+                    controlMode: controlMode
+                )
+            }
         }
+
+        // 独立显卡风扇（只读监测，与 AppleSMC 主板/系统风扇共存）
+        if let gpuFan = readDiscreteGPUFanFromIOAccelerator() ?? cachedDiscreteGPUFan {
+            result.append(FanSensorMetrics(
+                index: result.count,
+                rawName: "GPU Fan",
+                currentRPM: gpuFan.rpm,
+                minRPM: nil,
+                maxRPM: nil,
+                targetRPM: nil,
+                controlMode: .unavailable,
+                reportedPercent: gpuFan.percent
+            ))
+        }
+        return result
     }
 
     // MARK: - IOHIDEventSystemClient Fallback
@@ -856,6 +874,8 @@ final class HardwareSensorsCollector {
 
         var fallbackFreqMHz: Double? = nil
         var fallbackTempC: Double? = nil
+        var fallbackFanRPM: Double? = nil
+        var fallbackFanPct: Int? = nil
 
         let parentSearchOptions = IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)
 
@@ -941,6 +961,14 @@ final class HardwareSensorsCollector {
                 if let gpuTemp = (perf["Temperature(C)"] as? NSNumber)?.doubleValue, gpuTemp > 0, gpuTemp < 150 {
                     fallbackTempC = max(fallbackTempC ?? 0, gpuTemp)
                 }
+                if perf["Fan Speed(RPM)"] != nil || perf["Fan Speed(%)"] != nil {
+                    let rpm = max(0, (perf["Fan Speed(RPM)"] as? NSNumber)?.doubleValue ?? 0)
+                    fallbackFanRPM = max(fallbackFanRPM ?? 0, rpm)
+                    if let pctNum = perf["Fan Speed(%)"] as? NSNumber {
+                        let pct = min(100, max(0, pctNum.intValue))
+                        fallbackFanPct = max(fallbackFanPct ?? 0, pct)
+                    }
+                }
                 let pbSize = (perf["Allocated PB Size"] as? NSNumber)?.uint64Value ?? 0
                 let recCount = (perf["recoveryCount"] as? NSNumber)?.intValue ?? 0
                 let splitCount = (perf["SplitSceneCount"] as? NSNumber)?.intValue ?? 0
@@ -963,6 +991,9 @@ final class HardwareSensorsCollector {
         if let fallbackTempC {
             cachedDiscreteGPUTemperatureC = fallbackTempC
             metrics.temperatureC = fallbackTempC
+        }
+        if fallbackFanRPM != nil || fallbackFanPct != nil {
+            cachedDiscreteGPUFan = (rpm: fallbackFanRPM ?? 0, percent: fallbackFanPct)
         }
 
         // Apple Silicon IOReport 进阶 GPU 遥测（实时功耗 W + 实时/峰值频率 MHz，免 root）
@@ -999,6 +1030,41 @@ final class HardwareSensorsCollector {
             cachedDiscreteGPUTemperatureC = maxTemp
         }
         return maxTemp
+    }
+
+    /// 从 IOAccelerator 的 PerformanceStatistics 中只读读取独立显卡风扇转速（如 AMD RX 580 的 Fan Speed(RPM) / Fan Speed(%)）
+    private func readDiscreteGPUFanFromIOAccelerator() -> (rpm: Double, percent: Int?)? {
+        guard let matching = IOServiceMatching("IOAccelerator") else { return nil }
+        var iterator: io_iterator_t = 0
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching, &iterator) == KERN_SUCCESS else {
+            return nil
+        }
+        defer { IOObjectRelease(iterator) }
+
+        var found = false
+        var maxRPM: Double = 0
+        var maxPct: Int? = nil
+
+        var service = IOIteratorNext(iterator)
+        while service != 0 {
+            if let perfObj = IORegistryEntryCreateCFProperty(service, "PerformanceStatistics" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue(),
+               let perf = perfObj as? [String: Any],
+               (perf["Fan Speed(RPM)"] != nil || perf["Fan Speed(%)"] != nil) {
+                found = true
+                let rpm = max(0, (perf["Fan Speed(RPM)"] as? NSNumber)?.doubleValue ?? 0)
+                maxRPM = max(maxRPM, rpm)
+                if let pctNum = perf["Fan Speed(%)"] as? NSNumber {
+                    let pct = min(100, max(0, pctNum.intValue))
+                    maxPct = max(maxPct ?? 0, pct)
+                }
+            }
+            IOObjectRelease(service)
+            service = IOIteratorNext(iterator)
+        }
+        guard found else { return nil }
+        let snapshot = (rpm: maxRPM, percent: maxPct)
+        cachedDiscreteGPUFan = snapshot
+        return snapshot
     }
 
     private static func loadGPUFreqTableMHz() -> [Double] {

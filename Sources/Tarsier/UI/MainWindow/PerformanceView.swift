@@ -2167,9 +2167,12 @@ private struct PerformanceContent: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
 
-                let modeTint = thermal.allFansAutomatic ? TarsierPalette.battery : TarsierPalette.warning
+                let allReadOnly = !fans.isEmpty && !thermal.hasControllableFans
+                let modeTint = (thermal.allFansAutomatic || allReadOnly) ? TarsierPalette.battery : TarsierPalette.warning
                 Text(thermal.hasManualFanMode ? L10n.t("手动调速", "Manual")
-                     : thermal.allFansAutomatic ? L10n.t("系统自动", "Auto") : L10n.t("模式未知", "Unknown"))
+                     : thermal.allFansAutomatic ? L10n.t("系统自动", "Auto")
+                     : allReadOnly ? L10n.t("硬件自动", "HW Auto")
+                     : L10n.t("模式未知", "Unknown"))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(modeTint)
                     .padding(.horizontal, 6)
@@ -2269,9 +2272,17 @@ private struct PerformanceContent: View {
                 }
             }
 
-            Divider().opacity(0.45)
+            if thermal.hasControllableFans {
+                Divider().opacity(0.45)
 
-            fanControlBar(thermal: thermal, allFansIdle: allFansIdle)
+                fanControlBar(thermal: thermal, allFansIdle: allFansIdle)
+            } else {
+                Divider().opacity(0.45)
+
+                Text(L10n.t("当前风扇由硬件 BIOS 自动温控（只读监测）", "Fans are controlled automatically by hardware BIOS (read-only)"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2648,6 +2659,9 @@ private struct PerformanceContent: View {
             return TarsierPalette.thermal
         }()
         let statusLabel: String = {
+            if fan.controlMode == .unavailable {
+                return !isRunning ? L10n.t("低温停转", "Idle (0 RPM)") : L10n.t("硬件自动", "HW Auto")
+            }
             if fan.controlMode != .automatic { return fan.controlMode.label }
             if !isRunning { return L10n.t("静音停转", "Idle") }
             if fan.speedRatio >= 0.75 { return L10n.t("高速散热", "High") }
@@ -2688,7 +2702,7 @@ private struct PerformanceContent: View {
                     Text(L10n.t("区间 \(Int(round(minR)))–\(Int(round(maxR)))", "Range \(Int(round(minR)))–\(Int(round(maxR)))"))
                 }
                 Spacer(minLength: 4)
-                if fan.maxRPM != nil {
+                if fan.maxRPM != nil || fan.reportedPercent != nil {
                     Text("\(fan.speedPercentage)%")
                         .fontWeight(.semibold)
                         .foregroundStyle(statusTint)
