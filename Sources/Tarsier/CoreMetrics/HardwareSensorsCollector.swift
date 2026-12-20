@@ -579,6 +579,13 @@ final class HardwareSensorsCollector {
                 let targetSpec = probeSMCNumericKey("F\(idx)Tg", validRange: 0.0...15000.0)
                 let modeSpec = getSMCKeyInfo("F\(idx)Md")
                 let label = readSMCFanLabel(index: idx) ?? superIOLabels?[idx]
+                // 隐藏 SMCSuperIO 主板未接线的空口（仅过滤无 min/max/mode 键且当前 0 RPM 的只读主板通道，不影响 Mac 原生风扇与独显风扇）
+                if superIOLabels != nil && minSpec == nil && maxSpec == nil && modeSpec == nil {
+                    let initialRPM = readSMCNumeric(actualSpec, validRange: 0.0...15000.0) ?? 0
+                    if initialRPM <= 0 {
+                        continue
+                    }
+                }
                 fans.append(SMCFanCache(
                     index: idx,
                     rawName: label,
@@ -729,10 +736,11 @@ final class HardwareSensorsCollector {
             }
         }
 
-        // 独立显卡风扇（只读监测，与 AppleSMC 主板/系统风扇共存）
+        // 独立显卡风扇（只读监测，与 AppleSMC 主板/系统风扇共存；取唯一 index 避免过滤空口后 ForEach ID 冲突）
         if let gpuFan = readDiscreteGPUFanFromIOAccelerator() ?? cachedDiscreteGPUFan {
+            let nextIndex = (result.map(\.index).max() ?? -1) + 1
             result.append(FanSensorMetrics(
-                index: result.count,
+                index: nextIndex,
                 rawName: "GPU Fan",
                 currentRPM: gpuFan.rpm,
                 minRPM: nil,
